@@ -1,0 +1,145 @@
+@import "tailwindcss";
+
+@theme {
+  --color-hp-wood: #161210;
+  --color-hp-walnut: #241b15;
+  --color-hp-parchment: #f4e8cf;
+  --color-hp-parchment-deep: #dfcaa2;
+  --color-hp-brass: #c9973e;
+  --color-hp-brass-light: #efd492;
+  --color-hp-brass-dark: #6b4914;
+  --color-hp-emerald: #1b4d3e;
+  --color-hp-wax: #8f2920;
+  --color-hp-wax-bright: #b43b2c;
+  --color-hp-indigo: #233d63;
+  --color-hp-ink: #291d14;
+  --color-hp-muted: #6d5741;
+}
+
+html, body, #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: #14100d;
+  font-family: "Songti SC", "STSong", "Noto Serif SC", "PingFang SC", "Microsoft YaHei", Georgia, serif;
+}
+
+.hp-sans {
+  font-family: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+/* 做旧手工羊皮纸卷轴卡片（融合 Nano Banana 桑皮纸肌理，Vite 自动打包哈希） */
+.hp-parchment-card {
+  background-color: #f3e6cb;
+  background-image:
+    linear-gradient(160deg, rgba(250, 241, 222, 0.78) 0%, rgba(240, 224, 190, 0.72) 60%, rgba(226, 203, 160, 0.8) 100%),
+    url("./assets/art/parchment-tex.webp");
+  background-size: 100% 100%, 280px 280px;
+  border: 1px solid rgba(130, 92, 34, 0.4);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 250, 236, 0.9),
+    inset 0 0 22px rgba(130, 90, 32, 0.14),
+    0 8px 24px -12px rgba(0, 0, 0, 0.65);
+}
+
+/* 烫金古铜胡桃木展台框 */
+.hp-brass-frame {
+  background: linear-gradient(155deg, rgba(46, 33, 24, 0.88), rgba(20, 14, 10, 0.92));
+  border: 1px solid rgba(215, 168, 82, 0.48);
+  box-shadow:
+    inset 0 1px 0 rgba(245, 221, 160, 0.3),
+    inset 0 0 24px rgba(0, 0, 0, 0.35),
+    0 14px 34px -14px rgba(0, 0, 0, 0.78);
+}
+
+/* 火漆蜡印主按钮 */
+.hp-wax-seal {
+  background: radial-gradient(circle at 35% 28%, #c74736 0%, #9b2d22 58%, #6d1c15 100%);
+  border: 1px solid rgba(239, 212, 146, 0.4);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 210, 195, 0.34),
+    0 4px 12px -2px rgba(109, 28, 21, 0.68);
+  color: #fff6e6;
+}
+
+.hp-wax-seal:hover {
+  filter: brightness(1.06);
+}
+
+/* 翠绿守护主按钮 */
+.hp-emerald-btn {
+  background: linear-gradient(145deg, #256451 0%, #1b4d3e 65%, #12362b 100%);
+  border: 1px solid rgba(239, 212, 146, 0.4);
+  color: #f8efd9;
+  box-shadow: 0 4px 12px -3px rgba(18, 54, 43, 0.68);
+}
+
+/* 星夜活点靛蓝按钮 */
+.hp-indigo-btn {
+  background: linear-gradient(145deg, #2f5182 0%, #233d63 65%, #182b47 100%);
+  border: 1px solid rgba(239, 212, 146, 0.4);
+  color: #f8efd9;
+  box-shadow: 0 4px 12px -3px rgba(24, 43, 71, 0.68);
+}
+
+.hp-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.hp-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* 极细羊皮纸滚动条 */
+.hp-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.hp-scroll::-webkit-scrollbar-thumb {
+  background: rgba(201, 151, 62, 0.38);
+  border-radius: 999px;
+}
+
+.ol-zoom {
+  position: absolute !important;
+  top: 76px !important;
+  left: 12px !important;
+  z-index: 15 !important;
+  background: transparent !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 6px !important;
+  padding: 0 !important;
+}
+
+.ol-rotate {
+  position: absolute !important;
+  top: 162px !important;
+  left: 12px !important;
+  right: auto !important;
+  z-index: 15 !important;
+  background: transparent !important;
+  padding: 0 !important;
+}
+
+.ol-control button {
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 999px !important;
+  background: linear-gradient(160deg, rgba(248, 239, 217, 0.96), rgba(230, 209, 168, 0.96)) !important;
+  color: #291d14 !important;
+  border: 1.5px solid rgba(201, 151, 62, 0.65) !important;
+  box-shadow: 0 4px 12px -3px rgba(0, 0, 0, 0.45) !important;
+  font-weight: 700 !important;
+  font-size: 16px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+}
+
+.ol-attribution {
+  display: none !important;
+}

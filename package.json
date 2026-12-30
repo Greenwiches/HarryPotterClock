@@ -1,0 +1,32 @@
+{
+  "name": "weasley-family-clock",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "哈利波特韦斯莱家庭魔法时钟 - 独立 Android 客户端 + Cloudflare Workers/D1 权威后端 + 独立 Web 管理后台",
+  "scripts": {
+    "dev": "wrangler dev",
+    "dev:web": "npm --prefix web run dev",
+    "dev:app": "npm --prefix app run dev",
+    "deploy": "npm run build:web && wrangler deploy",
+    "deploy:pages": "npm run build:web && node --input-type=module -e \"import {execSync} from 'node:child_process';execSync('npx wrangler pages deploy --force',{cwd:'pages',stdio:'inherit'})\"",
+    "build:web": "npm --prefix web run build",
+    "build:app": "npm --prefix app run build",
+    "build:worker": "wrangler deploy --dry-run --outdir dist",
+    "build": "npm run build:web && npm run build:app && npm run build:worker",
+    "typecheck": "tsc --noEmit && npm --prefix web run typecheck && npm --prefix app run typecheck",
+    "test": "vitest",
+    "test:run": "vitest run && npm --prefix app run test:run",
+    "db:migrate:local": "wrangler d1 migrations apply weasley-clock-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply weasley-clock-db --remote"
+  },
+  "dependencies": {
+    "hono": "^4.10.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260101.0",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4",
+    "wrangler": "^4.50.0"
+  }
+}

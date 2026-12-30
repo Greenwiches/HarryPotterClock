@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">韦斯莱魔法时钟</string>
+    <string name="title_activity_main">韦斯莱魔法时钟</string>
+    <string name="package_name">com.weasleyclock.app</string>
+    <string name="custom_url_scheme">com.weasleyclock.app</string>
+</resources>

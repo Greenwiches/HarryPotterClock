@@ -1,0 +1,23 @@
+﻿name = "weasley-family-clock"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[assets]
+directory = "./web/dist"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+# 请在执行 `wrangler d1 create weasley-clock-db` 后将 database_id 替换为真实 ID
+[[d1_databases]]
+binding = "DB"
+database_name = "weasley-clock-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# 如需国内稳定直连，取消注释并绑定 Cloudflare 托管的自有域名：
+# routes = [
+#   { pattern = "clock.yourdomain.com", custom_domain = true }
+# ]
+
+# 本地开发请在 .dev.vars 中设置：ADMIN_SECRET=你的强密码
+# 生产环境请执行：wrangler secret put ADMIN_SECRET
