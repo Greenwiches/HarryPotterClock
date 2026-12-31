@@ -144,6 +144,12 @@ export function buildDemoClockState(
         canSeeMap,
         ...(canSeeMap
           ? {
+              positioningMethods:
+                slot === 'home' || slot === 'work'
+                  ? (['wifi', 'location'] as Array<'wifi' | 'location'>)
+                  : slot === 'offline'
+                  ? []
+                  : (['location'] as Array<'wifi' | 'location'>),
               placeName: meta.placeName || null,
               lonWgs84: meta.lon + jitter,
               latWgs84: meta.lat + jitter * 0.6,

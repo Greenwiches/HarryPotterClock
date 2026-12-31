@@ -10,6 +10,7 @@ interface WeasleyClockNativeInterface {
     minDisplacementM: number;
     enabled: boolean;
     knownWifiBssids: string[];
+    knownWifiSsids?: string[];
   }): Promise<NativeEngineStatus>;
   stopTracking(): Promise<NativeEngineStatus>;
   setTrackingMode(opts: { mode: TrackingMode }): Promise<NativeEngineStatus>;
@@ -21,6 +22,16 @@ interface WeasleyClockNativeInterface {
   }): Promise<NativeEngineStatus>;
   getEngineStatus(): Promise<NativeEngineStatus>;
   refreshCurrentWifi(): Promise<NativeEngineStatus>;
+  getAppVersion(): Promise<{ versionName: string; versionCode: number; canRequestPackageInstalls: boolean }>;
+  downloadAndInstallUpdate(opts: {
+    downloadUrl: string;
+    fallbackUrl?: string;
+    versionName?: string;
+  }): Promise<{ ok: boolean; needsInstallPermission: boolean; message: string }>;
+  addListener(
+    eventName: 'updateProgress',
+    listenerFunc: (data: { percent: number; downloaded: number; total: number }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
   requestForegroundLocationPermission(): Promise<NativeEngineStatus>;
   requestBackgroundLocationPermission(): Promise<NativeEngineStatus>;
   requestNotificationPermission(): Promise<NativeEngineStatus>;
@@ -72,6 +83,7 @@ export async function nativeConfigureAndStart(opts: {
   minDisplacementM: number;
   enabled: boolean;
   knownWifiBssids: string[];
+  knownWifiSsids?: string[];
 }): Promise<NativeEngineStatus> {
   if (!Capacitor.isNativePlatform()) {
     return { ...WEB_STATUS, enabled: opts.enabled, trackingMode: opts.trackingMode };
@@ -119,6 +131,49 @@ export async function nativeRefreshCurrentWifi(): Promise<NativeEngineStatus> {
     return await NativePlugin.refreshCurrentWifi();
   } catch {
     return NativePlugin.getEngineStatus();
+  }
+}
+
+export async function nativeGetAppVersion(): Promise<{
+  versionName: string;
+  versionCode: number;
+  canRequestPackageInstalls: boolean;
+}> {
+  if (!Capacitor.isNativePlatform()) {
+    return { versionName: '1.7.0', versionCode: 7, canRequestPackageInstalls: true };
+  }
+  try {
+    return await NativePlugin.getAppVersion();
+  } catch {
+    return { versionName: '1.7.0', versionCode: 7, canRequestPackageInstalls: false };
+  }
+}
+
+export async function nativeDownloadAndInstallUpdate(opts: {
+  downloadUrl: string;
+  fallbackUrl?: string;
+  versionName?: string;
+  onProgress?: (percent: number) => void;
+}): Promise<{ ok: boolean; needsInstallPermission: boolean; message: string }> {
+  if (!Capacitor.isNativePlatform()) {
+    return { ok: false, needsInstallPermission: false, message: '浏览器预览模式请直接下载 Release APK' };
+  }
+  let sub: { remove: () => Promise<void> } | null = null;
+  try {
+    if (opts.onProgress) {
+      sub = await NativePlugin.addListener('updateProgress', (ev) => {
+        opts.onProgress?.(ev.percent);
+      });
+    }
+    return await NativePlugin.downloadAndInstallUpdate({
+      downloadUrl: opts.downloadUrl,
+      fallbackUrl: opts.fallbackUrl,
+      versionName: opts.versionName,
+    });
+  } finally {
+    if (sub) {
+      await sub.remove().catch(() => undefined);
+    }
   }
 }
 

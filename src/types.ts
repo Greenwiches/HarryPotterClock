@@ -17,6 +17,8 @@ export interface Env {
   ADMIN_SECRET?: string;
   /** 可选：公开注册建家暗号；不设置则任何朋友均可自由创建独立家庭 */
   REGISTER_CODE?: string;
+  /** 可选：GitHub 自动更新仓库（默认 Greenwiches/HarryPotterClock） */
+  GITHUB_REPO?: string;
 }
 
 export interface FamilyRecord {
@@ -189,6 +191,7 @@ export interface DevicePolicy {
   sharePaused: boolean;
   visibilityMode: VisibilityMode;
   knownWifiBssids: string[];
+  knownWifiSsids: string[];
 }
 
 export interface DefaultSlotDef {

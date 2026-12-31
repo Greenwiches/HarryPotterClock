@@ -3,8 +3,6 @@ package com.weasleyclock.app.clock;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.location.Location;
-import android.location.LocationManager;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -30,7 +28,7 @@ public class ClockAlarmReceiver extends BroadcastReceiver {
         }
 
         final WifiSnapshotHelper.WifiSnapshot wifi = WifiSnapshotHelper.readCurrentWifi(appCtx);
-        final boolean isKnownAnchor = wifi.bssid != null && store.getKnownWifiBssids().contains(wifi.bssid);
+        final boolean isKnownAnchor = store.isKnownWifiAnchor(wifi);
         final int effectiveHb = ClockRuntimeController.computeEffectiveHeartbeatMinutes(appCtx, store, isKnownAnchor);
         final String mode = store.getString(ClockConfigStore.KEY_TRACKING_MODE, "mode_a");
         final String activeMode = store.getString(ClockConfigStore.KEY_ACTIVE_RUNTIME_MODE, "stopped");
@@ -52,26 +50,7 @@ public class ClockAlarmReceiver extends BroadcastReceiver {
                     store.incrementSavedWakeups();
                     return;
                 }
-
-                Location bestLoc = null;
-                if (!isKnownAnchor && ClockRuntimeController.hasAnyLocationPermission(appCtx)) {
-                    try {
-                        LocationManager lm = (LocationManager) appCtx.getSystemService(Context.LOCATION_SERVICE);
-                        if (lm != null) {
-                            Location net = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
-                            Location pas = lm.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER);
-                            bestLoc = ClockRuntimeController.pickNewer(net, pas);
-                        }
-                    } catch (Exception ignored) {
-                    }
-                }
-
-                ClockHttpReporter.reportSample(
-                        appCtx,
-                        bestLoc,
-                        isKnownAnchor ? "alarm_wifi_anchor" : "alarm_heartbeat",
-                        false
-                );
+                ClockRuntimeController.performInstantRefresh(appCtx, "alarm_heartbeat", true, false);
             } finally {
                 pending.finish();
             }

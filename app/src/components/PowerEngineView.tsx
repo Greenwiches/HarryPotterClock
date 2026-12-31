@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { BatteryCharging, Bell, CheckCircle2, Leaf, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
+import { Activity, BatteryCharging, Bell, CheckCircle2, Download, Leaf, RefreshCw, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
 import {
   nativeOpenAppSettings,
   nativeOpenBatterySettings,
@@ -30,6 +30,14 @@ export function PowerEngineView() {
   const switchAccount = useClockStore((s) => s.switchAccount);
   const unbind = useClockStore((s) => s.unbind);
   const exitDemoMode = useClockStore((s) => s.exitDemoMode);
+  const appVersionName = useClockStore((s) => s.appVersionName);
+  const updateInfo = useClockStore((s) => s.updateInfo);
+  const updateChecking = useClockStore((s) => s.updateChecking);
+  const updateDownloading = useClockStore((s) => s.updateDownloading);
+  const updateProgress = useClockStore((s) => s.updateProgress);
+  const updateMessage = useClockStore((s) => s.updateMessage);
+  const checkAppUpdate = useClockStore((s) => s.checkAppUpdate);
+  const startAppUpdate = useClockStore((s) => s.startAppUpdate);
 
   useEffect(() => {
     void refreshEngineStatus();
@@ -48,6 +56,10 @@ export function PowerEngineView() {
       : 15
     : engineStatus?.effectiveHeartbeatMinutes ?? 25;
   const savedCount = demoMode ? 28 : engineStatus?.savedWakeupsCount ?? 0;
+  const wakeupCount = demoMode ? 12 : engineStatus?.wakeupCount ?? 0;
+  const wifiFastHits = demoMode ? 9 : engineStatus?.wifiFastHitCount ?? 0;
+  const wifiHitRate = wakeupCount > 0 ? Math.round((wifiFastHits * 100) / wakeupCount) : 0;
+  const avgWakeupMs = demoMode ? 680 : engineStatus?.avgWakeupMs ?? 0;
 
   return (
     <div className="h-full overflow-y-auto hp-scroll p-4 pb-28 space-y-4 max-w-md mx-auto">
@@ -186,10 +198,91 @@ export function PowerEngineView() {
           <span className="text-[#6d5741]">断网待补报队列</span>
           <span className="font-bold text-[#291d14]">{engineStatus?.pendingCount ?? 0} 条</span>
         </div>
-        <div className="flex justify-between py-1">
+        <div className="flex justify-between py-1 border-b border-[#6b4914]/12">
           <span className="text-[#6d5741]">上次同步时间</span>
           <span className="font-medium text-[#291d14]">{formatAgo(engineStatus?.lastSentAt)}</span>
         </div>
+        <div className="flex justify-between py-1">
+          <span className="text-[#6d5741]">持久化后台 Job / 定位总开关</span>
+          <span className="font-bold text-[#1b4d3e]">
+            {engineStatus?.jobScheduled || demoMode ? 'Job已挂起' : '待调度'} ·{' '}
+            {engineStatus?.locationServiceEnabled ?? demoMode ? '定位开' : '定位关'}
+          </span>
+        </div>
+      </div>
+
+      {/* 能耗自测与诊断卡片 */}
+      <div className="hp-parchment-card rounded-3xl p-4 space-y-2.5 text-xs hp-sans">
+        <div className="font-bold text-[#291d14] flex items-center gap-1.5">
+          <Activity className="w-4 h-4 text-[#1b4d3e]" />
+          能耗自测与诊断（真实埋点）
+        </div>
+        <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="rounded-2xl bg-white/75 p-2.5">
+            <div className="text-base font-bold text-[#1b4d3e]">{wakeupCount}</div>
+            <div className="text-[10px] text-[#6d5741]">后台唤醒次数</div>
+          </div>
+          <div className="rounded-2xl bg-white/75 p-2.5">
+            <div className="text-base font-bold text-[#233d63]">{wifiHitRate}%</div>
+            <div className="text-[10px] text-[#6d5741]">Wi-Fi快判率</div>
+          </div>
+          <div className="rounded-2xl bg-white/75 p-2.5">
+            <div className="text-base font-bold text-[#9c6e1d]">{avgWakeupMs}ms</div>
+            <div className="text-[10px] text-[#6d5741]">均值耗时</div>
+          </div>
+        </div>
+        <div className="text-[10.5px] text-[#6d5741] leading-relaxed">
+          已消除前台每次同步并发 4 请求、反复重启原生服务、多层大模糊阴影造成的亮屏高耗电；后台通过系统级持久化 <b>JobScheduler</b> 一瞬间唤醒检查并秒休眠，不唤醒 WebView。
+        </div>
+      </div>
+
+      {/* 版本与自动更新卡片 */}
+      <div className="hp-parchment-card rounded-3xl p-4 space-y-2.5 text-xs hp-sans">
+        <div className="flex items-center justify-between">
+          <div className="font-bold text-[#291d14] flex items-center gap-1.5">
+            <Download className="w-4 h-4 text-[#9b2d22]" />
+            版本与自动更新
+          </div>
+          <span className="font-mono text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-[#291d14]/10 text-[#291d14]">
+            v{appVersionName}
+          </span>
+        </div>
+        {updateInfo ? (
+          <div className="rounded-2xl bg-[#1b4d3e]/10 p-2.5 space-y-2">
+            <div className="font-bold text-[#1b4d3e]">
+              发现新版本 {updateInfo.tagName}（可覆盖安装不丢数据）
+            </div>
+            {updateDownloading && (
+              <div className="w-full h-2 rounded-full bg-white/80 overflow-hidden">
+                <div
+                  className="h-full bg-[#1b4d3e] transition-all"
+                  style={{ width: `${updateProgress}%` }}
+                />
+              </div>
+            )}
+            <button
+              type="button"
+              disabled={updateDownloading}
+              onClick={() => void startAppUpdate()}
+              className="w-full py-2 rounded-full hp-wax-seal text-xs font-bold disabled:opacity-60"
+            >
+              {updateDownloading ? `正在免代理下载… ${updateProgress}%` : `立即下载并覆盖安装 ${updateInfo.tagName}`}
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={updateChecking}
+            onClick={() => void checkAppUpdate(true)}
+            className="w-full py-2 rounded-full hp-emerald-btn text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${updateChecking ? 'animate-spin' : ''}`} />
+            {updateChecking ? '正在检查 GitHub 最新版本…' : '检查 GitHub 新版本'}
+          </button>
+        )}
+        {updateMessage && (
+          <div className="text-[10.5px] text-[#6d5741] leading-relaxed">{updateMessage}</div>
+        )}
       </div>
 
       {/* 国产安卓保活体检清单 */}

@@ -39,8 +39,26 @@
         <service
             android:name=".clock.ClockForegroundService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="location"
             android:process=":clock" />
+
+        <!-- 系统级持久化周期唤醒任务：App 被划掉关闭后依然像推送一样瞬间唤醒更新并立刻休眠 -->
+        <service
+            android:name=".clock.ClockSyncJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:process=":clock" />
+
+        <receiver
+            android:name=".clock.LocationModeReceiver"
+            android:exported="true"
+            android:process=":clock">
+            <intent-filter>
+                <action android:name="android.location.MODE_CHANGED" />
+                <action android:name="android.location.PROVIDERS_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".clock.PassiveLocationReceiver"
@@ -75,5 +93,6 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 </manifest>

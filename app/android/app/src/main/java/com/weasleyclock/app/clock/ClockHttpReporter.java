@@ -19,7 +19,6 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 /**
  * 端侧静态去重 + 原生 HTTP 上报器 + 远端 policy 热切换。
@@ -60,25 +59,34 @@ public final class ClockHttpReporter {
             return new ReportResult(false, true, "尚未绑定家庭时钟服务器");
         }
 
+        long callStartMs = System.currentTimeMillis();
         WifiSnapshotHelper.WifiSnapshot wifi = WifiSnapshotHelper.readCurrentWifi(context);
-        long now = System.currentTimeMillis();
+        long now = callStartMs;
         long lastSentAt = store.getLong(ClockConfigStore.KEY_LAST_SENT_AT, 0L);
         String lastBssid = store.getString(ClockConfigStore.KEY_LAST_SENT_BSSID, "");
+        String lastSsid = store.getString(ClockConfigStore.KEY_LAST_SENT_SSID, "");
+        float lastAccuracy = (float) store.getDouble(ClockConfigStore.KEY_LAST_SENT_ACCURACY, 9999.0);
         int minDisplacementM = Math.max(50, store.getInt(ClockConfigStore.KEY_MIN_DISPLACEMENT_M, 150));
 
-        // 端侧自适应静态去重：已知 Wi-Fi 稳态、冷却窗口内或静止未超位移阈值且未到自适应心跳则跳过网络唤醒
-        Set<String> knownBssids = store.getKnownWifiBssids();
-        boolean isKnownAnchor = wifi.bssid != null && knownBssids.contains(wifi.bssid);
-        boolean wifiChanged = (wifi.bssid != null && !wifi.bssid.equals(lastBssid))
-                || (wifi.bssid == null && !lastBssid.isEmpty());
+        // 端侧自适应静态去重：同时检查 BSSID 与 SSID（彻底修复 Android 12+ 脱敏仅拿到 SSID 时切 Wi-Fi 不更新的 Bug）
+        boolean isKnownAnchor = store.isKnownWifiAnchor(wifi);
+        String curBssid = wifi.bssid != null ? wifi.bssid : "";
+        String curSsid = wifi.ssid != null ? wifi.ssid.trim().toLowerCase() : "";
+        boolean bssidChanged = !curBssid.equals(lastBssid);
+        boolean ssidChanged = !curSsid.equals(lastSsid);
+        boolean wifiChanged = bssidChanged || ssidChanged;
+        boolean accuracyImproved = location != null && location.hasAccuracy()
+                && location.getAccuracy() <= 120f
+                && (Double.isNaN(store.getDouble(ClockConfigStore.KEY_LAST_SENT_LAT, Double.NaN))
+                || (lastAccuracy - location.getAccuracy()) > 300f);
         long heartbeatMs = ClockRuntimeController.computeEffectiveHeartbeatMinutes(context, store, isKnownAnchor) * 60_000L;
 
-        if (!force && !wifiChanged && (now - lastSentAt) < MIN_REPORT_COOLDOWN_MS) {
+        if (!force && !wifiChanged && !accuracyImproved && (now - lastSentAt) < MIN_REPORT_COOLDOWN_MS) {
             store.incrementSavedWakeups();
             return new ReportResult(false, true, "冷却期内跳过重复唤醒");
         }
 
-        if (!force && (now - lastSentAt) < heartbeatMs) {
+        if (!force && !accuracyImproved && (now - lastSentAt) < heartbeatMs) {
             if (isKnownAnchor && !wifiChanged) {
                 store.incrementSavedWakeups();
                 return new ReportResult(false, true, "已知 Wi-Fi 稳态，跳过唤醒");
@@ -140,12 +148,16 @@ public final class ClockHttpReporter {
             String respText = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
             if (code >= 200 && code < 300) {
                 store.putLong(ClockConfigStore.KEY_LAST_SENT_AT, now);
-                store.putString(ClockConfigStore.KEY_LAST_SENT_BSSID, wifi.bssid != null ? wifi.bssid : "");
+                store.putString(ClockConfigStore.KEY_LAST_SENT_BSSID, curBssid);
+                store.putString(ClockConfigStore.KEY_LAST_SENT_SSID, curSsid);
                 store.putString(ClockConfigStore.KEY_LAST_SIGNAL_SOURCE, signalSource != null ? signalSource : "unknown");
                 store.putString(ClockConfigStore.KEY_LAST_ERROR, "");
                 if (location != null) {
                     store.putDouble(ClockConfigStore.KEY_LAST_SENT_LAT, location.getLatitude());
                     store.putDouble(ClockConfigStore.KEY_LAST_SENT_LON, location.getLongitude());
+                    if (location.hasAccuracy()) {
+                        store.putDouble(ClockConfigStore.KEY_LAST_SENT_ACCURACY, location.getAccuracy());
+                    }
                 }
                 if (!pending.isEmpty()) {
                     List<Long> ackIds = new ArrayList<>();
@@ -153,7 +165,8 @@ public final class ClockHttpReporter {
                     store.deletePendingReports(ackIds);
                 }
                 if (!respText.isEmpty()) applyPolicyFromResponse(context, store, respText);
-                return new ReportResult(true, false, "上报成功");
+                store.recordWakeupMetric(System.currentTimeMillis() - callStartMs, isKnownAnchor);
+                return new ReportResult(true, false, isKnownAnchor ? "上报成功（Wi-Fi 锁定）" : "上报成功");
             } else {
                 store.enqueuePendingReport(currentPayload);
                 store.putString(ClockConfigStore.KEY_LAST_ERROR, "HTTP " + code);
@@ -178,12 +191,14 @@ public final class ClockHttpReporter {
             int newMinDisp = policy.optInt("minDisplacementM", store.getInt(ClockConfigStore.KEY_MIN_DISPLACEMENT_M, 150));
             String newMode = policy.optString("trackingMode", store.getString(ClockConfigStore.KEY_TRACKING_MODE, "mode_a"));
             JSONArray bssids = policy.optJSONArray("knownWifiBssids");
+            JSONArray ssids = policy.optJSONArray("knownWifiSsids");
 
             String oldMode = store.getString(ClockConfigStore.KEY_TRACKING_MODE, "mode_a");
             store.putInt(ClockConfigStore.KEY_CONFIG_VERSION, newCfgVer);
             store.putInt(ClockConfigStore.KEY_HEARTBEAT_MINUTES, newHeartbeat);
             store.putInt(ClockConfigStore.KEY_MIN_DISPLACEMENT_M, newMinDisp);
             if (bssids != null) store.setKnownWifiBssids(bssids);
+            if (ssids != null) store.setKnownWifiSsids(ssids);
 
             if (("mode_a".equals(newMode) || "mode_b".equals(newMode)) && !newMode.equals(oldMode)) {
                 store.putString(ClockConfigStore.KEY_TRACKING_MODE, newMode);

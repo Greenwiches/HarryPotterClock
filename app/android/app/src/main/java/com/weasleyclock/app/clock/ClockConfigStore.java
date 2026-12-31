@@ -36,14 +36,21 @@ public class ClockConfigStore extends SQLiteOpenHelper {
     public static final String KEY_MIN_DISPLACEMENT_M = "min_displacement_m";
     public static final String KEY_CONFIG_VERSION = "config_version";
     public static final String KEY_KNOWN_BSSIDS = "known_wifi_bssids_json";
+    public static final String KEY_KNOWN_SSIDS = "known_wifi_ssids_json";
     public static final String KEY_LAST_SENT_LAT = "last_sent_lat";
     public static final String KEY_LAST_SENT_LON = "last_sent_lon";
     public static final String KEY_LAST_SENT_BSSID = "last_sent_bssid";
+    public static final String KEY_LAST_SENT_SSID = "last_sent_ssid";
+    public static final String KEY_LAST_SENT_ACCURACY = "last_sent_accuracy";
     public static final String KEY_LAST_SENT_AT = "last_sent_at";
     public static final String KEY_LAST_SIGNAL_SOURCE = "last_signal_source";
     public static final String KEY_LAST_ERROR = "last_error";
     public static final String KEY_POWER_PROFILE = "power_profile";
     public static final String KEY_SAVED_WAKEUPS = "saved_wakeups_count";
+    public static final String KEY_WAKEUP_COUNT = "wakeup_count";
+    public static final String KEY_WIFI_FAST_HIT_COUNT = "wifi_fast_hit_count";
+    public static final String KEY_TOTAL_WAKEUP_MS = "total_wakeup_ms";
+    public static final String KEY_LAST_LOC_ENABLED = "last_loc_enabled";
     public static final String KEY_LAST_NET_LOC_AT = "last_net_loc_at";
     public static final String KEY_APP_SESSION_JSON = "app_session_json";
     public static final String KEY_MAP_SETTINGS_JSON = "map_settings_json";
@@ -176,9 +183,25 @@ public class ClockConfigStore extends SQLiteOpenHelper {
     }
 
     public Set<String> getKnownWifiBssids() {
+        return readLowerStringSet(KEY_KNOWN_BSSIDS);
+    }
+
+    public void setKnownWifiBssids(JSONArray arr) {
+        putString(KEY_KNOWN_BSSIDS, arr == null ? "[]" : arr.toString());
+    }
+
+    public Set<String> getKnownWifiSsids() {
+        return readLowerStringSet(KEY_KNOWN_SSIDS);
+    }
+
+    public void setKnownWifiSsids(JSONArray arr) {
+        putString(KEY_KNOWN_SSIDS, arr == null ? "[]" : arr.toString());
+    }
+
+    private Set<String> readLowerStringSet(String key) {
         Set<String> set = new HashSet<>();
         try {
-            JSONArray arr = new JSONArray(getString(KEY_KNOWN_BSSIDS, "[]"));
+            JSONArray arr = new JSONArray(getString(key, "[]"));
             for (int i = 0; i < arr.length(); i++) {
                 String b = arr.optString(i, "").trim().toLowerCase();
                 if (!b.isEmpty()) set.add(b);
@@ -188,8 +211,76 @@ public class ClockConfigStore extends SQLiteOpenHelper {
         return set;
     }
 
-    public void setKnownWifiBssids(JSONArray arr) {
-        putString(KEY_KNOWN_BSSIDS, arr == null ? "[]" : arr.toString());
+    public boolean isKnownWifiAnchor(WifiSnapshotHelper.WifiSnapshot wifi) {
+        if (wifi == null || !wifi.connected) return false;
+        if (wifi.bssid != null && getKnownWifiBssids().contains(wifi.bssid.toLowerCase())) {
+            return true;
+        }
+        if (wifi.ssid != null && getKnownWifiSsids().contains(wifi.ssid.trim().toLowerCase())) {
+            return true;
+        }
+        return false;
+    }
+
+    /** 单事务批量写入引擎配置，大幅减少 SQLite WAL fsync 磁盘耗电 */
+    public synchronized void applyConfigBatch(
+            String serverUrl,
+            String deviceToken,
+            String trackingMode,
+            int heartbeatMinutes,
+            int minDisplacementM,
+            boolean enabled,
+            JSONArray knownBssids,
+            JSONArray knownSsids
+    ) {
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                putInTx(db, KEY_SERVER_URL, serverUrl);
+                putInTx(db, KEY_DEVICE_TOKEN, deviceToken);
+                putInTx(db, KEY_TRACKING_MODE, "mode_b".equals(trackingMode) ? "mode_b" : "mode_a");
+                putInTx(db, KEY_HEARTBEAT_MINUTES, String.valueOf(Math.max(5, heartbeatMinutes)));
+                putInTx(db, KEY_MIN_DISPLACEMENT_M, String.valueOf(Math.max(30, minDisplacementM)));
+                putInTx(db, KEY_ENABLED, enabled ? "1" : "0");
+                if (knownBssids != null) putInTx(db, KEY_KNOWN_BSSIDS, knownBssids.toString());
+                if (knownSsids != null) putInTx(db, KEY_KNOWN_SSIDS, knownSsids.toString());
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void putInTx(SQLiteDatabase db, String key, String value) {
+        ContentValues cv = new ContentValues();
+        cv.put("k", key);
+        cv.put("v", value == null ? "" : value);
+        db.insertWithOnConflict(TABLE_CONFIG, null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    /** 记录真实唤醒耗时与 Wi-Fi 零定位快判命中次数（用于能耗自测与优化核验） */
+    public synchronized void recordWakeupMetric(long durationMs, boolean wifiFastHit) {
+        try {
+            long safeDur = Math.max(1L, Math.min(durationMs, 30_000L));
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                long wakeups = getLong(KEY_WAKEUP_COUNT, 0L) + 1L;
+                long totalMs = getLong(KEY_TOTAL_WAKEUP_MS, 0L) + safeDur;
+                putInTx(db, KEY_WAKEUP_COUNT, String.valueOf(wakeups));
+                putInTx(db, KEY_TOTAL_WAKEUP_MS, String.valueOf(totalMs));
+                if (wifiFastHit) {
+                    long hits = getLong(KEY_WIFI_FAST_HIT_COUNT, 0L) + 1L;
+                    putInTx(db, KEY_WIFI_FAST_HIT_COUNT, String.valueOf(hits));
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     public synchronized void enqueuePendingReport(JSONObject payload) {

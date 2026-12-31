@@ -1,6 +1,7 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type {
   AdminMemberItem,
+  AppUpdateInfo,
   BindWifiPayload,
   ClockPlaceItem,
   ClockSlot,
@@ -237,6 +238,13 @@ export async function apiDeleteMemberWifiAnchor(serverUrl: string, token: string
     method: 'DELETE',
     token,
   });
+}
+
+export async function apiGetLatestRelease(serverUrl: string, force = false) {
+  return clockFetchJson<{ ok: boolean } & AppUpdateInfo>(
+    serverUrl,
+    `/api/app/latest-release${force ? '?refresh=1' : ''}`
+  );
 }
 
 export async function apiIgnoreMemberObservedWifi(

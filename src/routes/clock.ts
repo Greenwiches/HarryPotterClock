@@ -73,12 +73,28 @@ clockRoutes.get('/clock/state', async (c) => {
     };
 
     if (!canSeeMap || !st) {
-      // C 模式严格脱敏：直接不包含任何坐标、速度、Wi-Fi 或精确地名字段
+      // C 模式严格脱敏：直接不包含任何坐标、速度、Wi-Fi、定位来源或精确地名字段
       return base;
+    }
+
+    const r = st.reason ?? '';
+    const positioningMethods: Array<'wifi' | 'location'> = [];
+    if (r.startsWith('wifi_')) {
+      positioningMethods.push('wifi');
+      if (r.includes('+location')) positioningMethods.push('location');
+    } else if (
+      st.lonWgs84 != null &&
+      st.latWgs84 != null &&
+      !r.startsWith('share_paused') &&
+      r !== 'stale_offline' &&
+      r !== 'heartbeat_no_coord'
+    ) {
+      positioningMethods.push('location');
     }
 
     return {
       ...base,
+      positioningMethods,
       placeId: st.placeId,
       placeName: st.placeName,
       lonWgs84: st.lonWgs84,

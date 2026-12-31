@@ -27,6 +27,7 @@ import {
   apiDeleteMemberWifiAnchor,
   apiDeletePlace,
   apiGetClockState,
+  apiGetLatestRelease,
   apiGetWifiDiscovery,
   apiIgnoreMemberObservedWifi,
   apiListPlaces,
@@ -38,6 +39,8 @@ import {
 } from '../services/clockApi';
 import {
   nativeConfigureAndStart,
+  nativeDownloadAndInstallUpdate,
+  nativeGetAppVersion,
   nativeGetEngineStatus,
   nativeLoadAppState,
   nativeRefreshCurrentWifi,
@@ -51,6 +54,7 @@ import {
 import {
   DEFAULT_SERVER_URL,
   type AdminMemberItem,
+  type AppUpdateInfo,
   type BindWifiPayload,
   type ClockClientConfig,
   type ClockPlaceItem,
@@ -152,6 +156,14 @@ interface ClockStore {
   focusCoord: CoordinateWgs84 | null;
   toast: { text: string; tone: 'ok' | 'err' | 'info' } | null;
 
+  appVersionName: string;
+  appVersionCode: number;
+  updateInfo: AppUpdateInfo | null;
+  updateChecking: boolean;
+  updateDownloading: boolean;
+  updateProgress: number;
+  updateMessage: string;
+
   showToast: (text: string, tone?: 'ok' | 'err' | 'info') => void;
   setActiveTab: (tab: AppTab) => void;
   setSelectedMemberId: (id: string | null) => void;
@@ -159,6 +171,10 @@ interface ClockStore {
   updateMapSettings: (patch: Partial<MapSettings>) => void;
   updateSavedLogin: (patch: Partial<SavedLoginPrefs>) => void;
   hydrateFromNative: () => Promise<void>;
+
+  checkAppUpdate: (manual?: boolean) => Promise<void>;
+  startAppUpdate: () => Promise<void>;
+  dismissAppUpdate: () => void;
 
   enterDemoMode: () => void;
   exitDemoMode: () => void;
@@ -176,7 +192,7 @@ interface ClockStore {
   unbind: () => Promise<void>;
   updateSelfProfile: (patch: { name?: string; avatarColor?: string }) => Promise<boolean>;
 
-  refreshState: (silent?: boolean) => Promise<void>;
+  refreshState: (silent?: boolean, scope?: 'all' | 'clock' | 'places' | 'admin') => Promise<void>;
   refreshEngineStatus: () => Promise<void>;
   refreshCurrentWifi: () => Promise<void>;
   triggerReportNow: () => Promise<void>;
@@ -216,6 +232,34 @@ interface ClockStore {
 }
 
 let toastTimer: number | null = null;
+let lastNativePolicySig = '';
+let lastUpdateCheckAt = 0;
+
+function buildPolicySignature(
+  serverUrl: string,
+  deviceToken: string,
+  enabled: boolean,
+  policy: {
+    trackingMode: TrackingMode;
+    heartbeatMinutes: number;
+    minDisplacementM: number;
+    knownWifiBssids: string[];
+    knownWifiSsids?: string[];
+  }
+): string {
+  const b = [...(policy.knownWifiBssids ?? [])].sort().join(',');
+  const s = [...(policy.knownWifiSsids ?? [])].sort().join(',');
+  return `${serverUrl}|${deviceToken.slice(0, 12)}|${enabled ? 1 : 0}|${policy.trackingMode}|${policy.heartbeatMinutes}|${policy.minDisplacementM}|${b}|${s}`;
+}
+
+function semverToCode(ver: string): number {
+  const clean = ver.trim().replace(/^v/i, '').split('-')[0];
+  const parts = clean.split('.').map((p) => Number.parseInt(p, 10));
+  const maj = Number.isFinite(parts[0]) ? Math.max(0, parts[0]) : 0;
+  const min = Number.isFinite(parts[1]) ? Math.max(0, Math.min(99, parts[1])) : 0;
+  const pat = Number.isFinite(parts[2]) ? Math.max(0, Math.min(99, parts[2])) : 0;
+  return maj * 10000 + min * 100 + pat;
+}
 
 export const useClockStore = create<ClockStore>((set, get) => ({
   config: loadConfig(),
@@ -238,6 +282,14 @@ export const useClockStore = create<ClockStore>((set, get) => ({
   selectedMemberId: null,
   focusCoord: null,
   toast: null,
+
+  appVersionName: '1.7.0',
+  appVersionCode: 7,
+  updateInfo: null,
+  updateChecking: false,
+  updateDownloading: false,
+  updateProgress: 0,
+  updateMessage: '',
 
   showToast: (text, tone = 'ok') => {
     if (toastTimer) window.clearTimeout(toastTimer);
@@ -265,6 +317,8 @@ export const useClockStore = create<ClockStore>((set, get) => ({
 
   hydrateFromNative: async () => {
     if (get().hydrated) return;
+    const ver = await nativeGetAppVersion();
+    set({ appVersionName: ver.versionName, appVersionCode: ver.versionCode });
     const snap = await nativeLoadAppState();
     if (snap) {
       let nextCfg = get().config;
@@ -678,46 +732,119 @@ export const useClockStore = create<ClockStore>((set, get) => ({
     }
   },
 
-  refreshState: async (silent = false) => {
+  checkAppUpdate: async (manual = false) => {
+    const cfg = get().config;
+    if (!cfg || get().demoMode) {
+      if (manual) get().showToast('请先连接服务器后再检查更新', 'info');
+      return;
+    }
+    const now = Date.now();
+    if (!manual && now - lastUpdateCheckAt < 6 * 3600_000) return;
+    lastUpdateCheckAt = now;
+
+    set({ updateChecking: true, ...(manual ? { updateMessage: '' } : {}) });
+    try {
+      const info = await apiGetLatestRelease(cfg.serverUrl, manual);
+      if (!info.ok || !info.versionName) {
+        if (manual) get().showToast('暂时未检测到可用的发布版本', 'info');
+        return;
+      }
+      const localSemverCode = semverToCode(get().appVersionName);
+      if (info.versionCode > localSemverCode) {
+        set({ updateInfo: info, updateMessage: '' });
+        if (manual) get().showToast(`发现新版本 ${info.tagName}，可点击立即更新`);
+      } else {
+        set({ updateInfo: null });
+        if (manual) get().showToast(`当前已是最新版本 v${get().appVersionName}`);
+      }
+    } catch (err) {
+      if (manual) get().showToast(err instanceof Error ? err.message : '检查更新失败', 'err');
+    } finally {
+      set({ updateChecking: false });
+    }
+  },
+
+  startAppUpdate: async () => {
+    const cfg = get().config;
+    const info = get().updateInfo;
+    if (!cfg || !info) return;
+    const proxyUrl = info.proxyDownloadUrl.startsWith('http')
+      ? info.proxyDownloadUrl
+      : `${cfg.serverUrl.replace(/\/+$/, '')}${info.proxyDownloadUrl}`;
+    set({ updateDownloading: true, updateProgress: 0, updateMessage: '正在连接下载…' });
+    try {
+      const res = await nativeDownloadAndInstallUpdate({
+        downloadUrl: proxyUrl,
+        fallbackUrl: info.githubDownloadUrl ?? undefined,
+        versionName: info.versionName,
+        onProgress: (percent) => set({ updateProgress: percent }),
+      });
+      set({ updateMessage: res.message });
+      get().showToast(res.message, res.ok ? 'ok' : 'err');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '下载更新失败';
+      set({ updateMessage: msg });
+      get().showToast(msg, 'err');
+    } finally {
+      set({ updateDownloading: false });
+    }
+  },
+
+  dismissAppUpdate: () => set({ updateInfo: null, updateProgress: 0, updateMessage: '' }),
+
+  refreshState: async (silent = false, scope = 'all') => {
     const cfg = get().config;
     if (!cfg || get().demoMode) return;
     if (!silent) set({ loading: true });
     try {
-      const [cs, pl, wfRes] = await Promise.all([
-        apiGetClockState(cfg.serverUrl, cfg.deviceToken),
-        apiListPlaces(cfg.serverUrl, cfg.deviceToken),
-        apiGetWifiDiscovery(cfg.serverUrl, cfg.deviceToken).catch(() => null),
-      ]);
-      const bindableMap = new Map((wfRes?.places ?? []).map((p) => [p.id, p.canBind]));
-      const mergedPlaces = pl.places.map((p) => ({
-        ...p,
-        canBind: bindableMap.has(p.id) ? bindableMap.get(p.id) : (cs.requester.role === 'admin' || p.ownerMemberId === cs.requester.id),
-      }));
-      set({
-        clockState: cs,
-        places: mergedPlaces,
-        ...(wfRes
-          ? {
-              observedWifis: wfRes.observed,
-              wifiAnchors: wfRes.anchors ?? [],
-            }
-          : {}),
-      });
+      // 按需加载：首页静默轮询仅发 1 个轻量 /api/clock/state 请求，大幅降耗
+      const cs = await apiGetClockState(cfg.serverUrl, cfg.deviceToken);
+      set({ clockState: cs });
 
       if (Capacitor.isNativePlatform()) {
-        const engine = await nativeConfigureAndStart({
-          serverUrl: cfg.serverUrl,
-          deviceToken: cfg.deviceToken,
-          trackingMode: cs.policy.trackingMode,
-          heartbeatMinutes: cs.policy.heartbeatMinutes,
-          minDisplacementM: cs.policy.minDisplacementM,
-          enabled: cfg.enabled,
-          knownWifiBssids: cs.policy.knownWifiBssids,
-        });
-        set({ engineStatus: engine });
+        const sig = buildPolicySignature(cfg.serverUrl, cfg.deviceToken, cfg.enabled, cs.policy);
+        if (sig !== lastNativePolicySig) {
+          lastNativePolicySig = sig;
+          const engine = await nativeConfigureAndStart({
+            serverUrl: cfg.serverUrl,
+            deviceToken: cfg.deviceToken,
+            trackingMode: cs.policy.trackingMode,
+            heartbeatMinutes: cs.policy.heartbeatMinutes,
+            minDisplacementM: cs.policy.minDisplacementM,
+            enabled: cfg.enabled,
+            knownWifiBssids: cs.policy.knownWifiBssids,
+            knownWifiSsids: cs.policy.knownWifiSsids ?? [],
+          });
+          set({ engineStatus: engine });
+        }
       }
 
-      if (cs.requester.role === 'admin') {
+      if (scope === 'all' || scope === 'places' || scope === 'admin') {
+        const [pl, wfRes] = await Promise.all([
+          apiListPlaces(cfg.serverUrl, cfg.deviceToken),
+          scope === 'all' || scope === 'admin'
+            ? apiGetWifiDiscovery(cfg.serverUrl, cfg.deviceToken).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        const bindableMap = new Map((wfRes?.places ?? []).map((p) => [p.id, p.canBind]));
+        const mergedPlaces = pl.places.map((p) => ({
+          ...p,
+          canBind: bindableMap.has(p.id)
+            ? bindableMap.get(p.id)
+            : cs.requester.role === 'admin' || p.ownerMemberId === cs.requester.id,
+        }));
+        set({
+          places: mergedPlaces,
+          ...(wfRes
+            ? {
+                observedWifis: wfRes.observed,
+                wifiAnchors: wfRes.anchors ?? [],
+              }
+            : {}),
+        });
+      }
+
+      if ((scope === 'all' || scope === 'admin') && cs.requester.role === 'admin') {
         const memRes = await apiAdminListMembers(cfg.serverUrl, cfg.deviceToken);
         set({ adminMembers: memRes.members });
       }

@@ -58,6 +58,7 @@ export interface ClockMemberView {
   batteryLevel: number | null;
   isCharging: boolean | null;
   canSeeMap: boolean;
+  positioningMethods?: Array<'wifi' | 'location'>;
   placeId?: string | null;
   placeName?: string | null;
   lonWgs84?: number | null;
@@ -79,6 +80,19 @@ export interface DevicePolicy {
   sharePaused: boolean;
   visibilityMode: VisibilityMode;
   knownWifiBssids: string[];
+  knownWifiSsids?: string[];
+}
+
+export interface AppUpdateInfo {
+  tagName: string;
+  versionName: string;
+  versionCode: number;
+  releaseNotes: string;
+  publishedAt: string | null;
+  apkName: string | null;
+  apkSize: number;
+  githubDownloadUrl: string | null;
+  proxyDownloadUrl: string;
 }
 
 export interface SavedLoginPrefs {
@@ -153,6 +167,11 @@ export interface NativeEngineStatus {
   powerProfile?: PowerProfile;
   effectiveHeartbeatMinutes?: number;
   savedWakeupsCount?: number;
+  wakeupCount?: number;
+  wifiFastHitCount?: number;
+  avgWakeupMs?: number;
+  locationServiceEnabled?: boolean;
+  jobScheduled?: boolean;
   isPowerSaveMode?: boolean;
   heartbeatMinutes: number;
   minDisplacementM: number;

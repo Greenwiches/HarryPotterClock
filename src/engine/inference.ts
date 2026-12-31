@@ -27,9 +27,16 @@ export const AUTO_LEARN_MIN_HITS = 2;
 export const AUTO_LEARN_MIN_SPAN_MS = 20 * 60 * 1000;
 export const AUTO_LEARN_MAX_ACCURACY_M = 80;
 export const HYSTERESIS_WINDOW_MS = 25 * 60 * 1000;
-export const SSID_MAX_CHECK_DIST_M = 5000;
+export const SSID_MAX_CHECK_DIST_M = 50_000;
 export const TRANSIT_LOOKBACK_MS = 10 * 60 * 1000;
 export const CAMPUS_LARGE_AREA_M2 = 100_000;
+
+function isCoordInsidePlace(lon: number, lat: number, place: PlaceRecord): boolean {
+  if (place.geometryType === 'polygon' && place.polygonWgs84 && place.polygonWgs84.length > 0) {
+    return pointInMultiPolygon(lon, lat, place.polygonWgs84);
+  }
+  return haversineDistanceM(lon, lat, place.centerLonWgs84, place.centerLatWgs84) <= place.radiusM;
+}
 
 export interface InferenceContext {
   family: FamilyRecord;
@@ -293,11 +300,13 @@ export function inferMemberState(
   }
   const ssidHits: Array<{ anchor: WifiAnchorRecord; place: PlaceRecord; areaM2: number }> = [];
   if (bssidHits.length === 0 && wifiSsid) {
+    const lowerWifiSsid = wifiSsid.toLowerCase();
     for (const a of confirmedAnchors) {
-      if (a.matchMode === 'ssid' && normalizeSsid(a.ssid) === wifiSsid) {
+      if (a.matchMode === 'ssid' && normalizeSsid(a.ssid)?.toLowerCase() === lowerWifiSsid) {
         const place = placeMap.get(a.placeId);
         if (!place || (place.ownerMemberId && place.ownerMemberId !== member.id)) continue;
-        if (lon != null && lat != null && (accuracyM == null || accuracyM <= INVALID_ACCURACY_THRESHOLD_M)) {
+        // 仅在同时具备高置信新鲜坐标（<=150m）且距围栏中心超过 50km（跨城同名公共 Wi-Fi）时跳过
+        if (lon != null && lat != null && accuracyM != null && accuracyM <= 150) {
           const d = haversineDistanceM(lon, lat, place.centerLonWgs84, place.centerLatWgs84);
           if (d > SSID_MAX_CHECK_DIST_M) continue;
         }
@@ -311,22 +320,39 @@ export function inferMemberState(
     matchedList.sort((a, b) => a.areaM2 - b.areaM2);
     const { place } = matchedList[0];
     const via = bssidHits.length > 0 ? 'bssid' : 'ssid';
+    const hasValidLocation =
+      lon != null && lat != null && (accuracyM == null || accuracyM <= INVALID_ACCURACY_THRESHOLD_M);
+    const insideBoundPlace =
+      hasValidLocation && isCoordInsidePlace(lon as number, lat as number, place);
+    // 位置强制锁定在 Wi-Fi 绑定区域内：坐标落在围栏内保留真实值，漂移到围栏外或无坐标则锁定围栏中心
+    const lockedLon = insideBoundPlace ? (lon as number) : place.centerLonWgs84;
+    const lockedLat = insideBoundPlace ? (lat as number) : place.centerLatWgs84;
+    const reason =
+      via === 'bssid'
+        ? hasValidLocation
+          ? 'wifi_bssid_anchor+location'
+          : 'wifi_bssid_anchor'
+        : hasValidLocation
+        ? 'wifi_ssid_anchor+location'
+        : 'wifi_ssid_anchor';
     return {
       ignoredLowAccuracy: false,
       slotCode: place.slotCode,
       lastKnownSlotCode: place.slotCode,
       placeId: place.id,
       placeName: place.name,
-      statusNote: `在${place.name}（Wi-Fi 锚点）`,
+      statusNote: hasValidLocation
+        ? `在${place.name}（Wi-Fi 锁定 + 位置）`
+        : `在${place.name}（Wi-Fi 锁定）`,
       safeStatusNote: buildSafeStatusNote(place.slotCode, slots),
-      lonWgs84: lon ?? place.centerLonWgs84,
-      latWgs84: lat ?? place.centerLatWgs84,
-      accuracyM: lon != null ? accuracyM : 15,
+      lonWgs84: lockedLon,
+      latWgs84: lockedLat,
+      accuracyM: insideBoundPlace ? accuracyM : 15,
       speedMps: 0,
       wifiBssid,
       wifiSsid,
-      confidence: via === 'bssid' ? 0.99 : 0.92,
-      reason: via === 'bssid' ? 'wifi_bssid_anchor' : 'wifi_ssid_anchor',
+      confidence: via === 'bssid' ? 0.99 : 0.94,
+      reason,
       wifiLearn: null,
     };
   }

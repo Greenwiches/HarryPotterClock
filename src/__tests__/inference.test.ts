@@ -452,4 +452,81 @@ describe('状态推理状态机', () => {
     expect(inCampus.slotCode).toBe('school');
     expect(inCampus.placeName).toBe('霍格沃茨校区');
   });
+
+  it('Wi-Fi 锚点强制锁定绑定区域坐标，并区分单源 Wi-Fi 与双源（Wi-Fi + 位置）', () => {
+    const dormPlace: PlaceRecord = {
+      id: 'plc_dorm_lock',
+      familyId: 'fam_1',
+      ownerMemberId: 'mem_1',
+      slotCode: 'dorm',
+      name: '南区宿舍',
+      geometryType: 'circle',
+      centerLonWgs84: 113.3655,
+      centerLatWgs84: 23.0455,
+      radiusM: 80,
+      polygonWgs84: null,
+      bboxWgs84: null,
+      priority: 20,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const anchors = [
+      {
+        id: 'wa_bssid',
+        familyId: 'fam_1',
+        placeId: 'plc_dorm_lock',
+        bssid: 'aa:bb:cc:dd:ee:01',
+        ssid: 'Dorm-5G',
+        matchMode: 'bssid' as const,
+        source: 'manual' as const,
+        confirmed: true,
+        note: null,
+        createdAt: now,
+      },
+      {
+        id: 'wa_ssid',
+        familyId: 'fam_1',
+        placeId: 'plc_dorm_lock',
+        bssid: null,
+        ssid: 'Dorm-Guest',
+        matchMode: 'ssid' as const,
+        source: 'manual' as const,
+        confirmed: true,
+        note: null,
+        createdAt: now,
+      },
+    ];
+
+    // 1. 仅 Wi-Fi 无坐标 -> 强制锁定到围栏中心，单源 wifi_bssid_anchor
+    const wifiOnly = inferMemberState(
+      { wifiBssid: 'aa:bb:cc:dd:ee:01', wifiSsid: 'Dorm-5G', reportedAt: now },
+      { family: baseFamily, member: baseMember, slots, places: [dormPlace], wifiAnchors: anchors, prevState: null, recentLogs: [], existingObservedWifi: null, nowMs: now }
+    );
+    expect(wifiOnly.slotCode).toBe('dorm');
+    expect(wifiOnly.lonWgs84).toBeCloseTo(113.3655, 4);
+    expect(wifiOnly.latWgs84).toBeCloseTo(23.0455, 4);
+    expect(wifiOnly.reason).toBe('wifi_bssid_anchor');
+    expect(wifiOnly.statusNote).toContain('Wi-Fi 锁定');
+
+    // 2. Wi-Fi + 坐标漂移到围栏外 300m -> 仍强制锁定到围栏中心坐标，且标为双源
+    const drifted = inferMemberState(
+      { lonWgs84: 113.369, latWgs84: 23.049, accuracyM: 90, wifiBssid: 'aa:bb:cc:dd:ee:01', wifiSsid: 'Dorm-5G', reportedAt: now },
+      { family: baseFamily, member: baseMember, slots, places: [dormPlace], wifiAnchors: anchors, prevState: null, recentLogs: [], existingObservedWifi: null, nowMs: now }
+    );
+    expect(drifted.slotCode).toBe('dorm');
+    expect(drifted.lonWgs84).toBeCloseTo(113.3655, 4);
+    expect(drifted.latWgs84).toBeCloseTo(23.0455, 4);
+    expect(drifted.reason).toBe('wifi_bssid_anchor+location');
+    expect(drifted.statusNote).toContain('Wi-Fi 锁定 + 位置');
+
+    // 3. Wi-Fi + 坐标落在围栏内 -> 保留真实围栏内坐标，且标为双源
+    const inside = inferMemberState(
+      { lonWgs84: 113.3656, latWgs84: 23.0456, accuracyM: 18, wifiSsid: 'dorm-guest', reportedAt: now },
+      { family: baseFamily, member: baseMember, slots, places: [dormPlace], wifiAnchors: anchors, prevState: null, recentLogs: [], existingObservedWifi: null, nowMs: now }
+    );
+    expect(inside.slotCode).toBe('dorm');
+    expect(inside.lonWgs84).toBeCloseTo(113.3656, 4);
+    expect(inside.latWgs84).toBeCloseTo(23.0456, 4);
+    expect(inside.reason).toBe('wifi_ssid_anchor+location');
+  });
 });

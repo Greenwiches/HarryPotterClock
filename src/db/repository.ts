@@ -1111,6 +1111,13 @@ export async function buildDevicePolicy(
         .map((a) => a.bssid!.toLowerCase())
     )
   );
+  const knownWifiSsids = Array.from(
+    new Set(
+      anchors
+        .filter((a) => a.confirmed && a.matchMode === 'ssid' && a.ssid)
+        .map((a) => a.ssid!.trim().toLowerCase())
+    )
+  );
   const trackingMode =
     member.trackingMode === 'inherit' ? family.defaultTrackingMode : member.trackingMode;
 
@@ -1122,5 +1129,6 @@ export async function buildDevicePolicy(
     sharePaused: member.sharePaused,
     visibilityMode: family.visibilityMode,
     knownWifiBssids,
+    knownWifiSsids,
   };
 }

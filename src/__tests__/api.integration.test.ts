@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createTestD1Database } from '../db/sqliteD1Adapter';
 import { app } from '../index';
+import { parseVersionCode } from '../routes/updates';
 import type { Env } from '../types';
 
 const schemaSql =
@@ -430,6 +431,9 @@ describe('Cloudflare Worker + 真实 SQLite D1 全链路集成测试', () => {
 
     const stateAfter = await reqJson(env, '/api/clock/state', { token: token2New });
     expect(stateAfter.data.members[0].slotCode).toBe('dorm');
+    expect(stateAfter.data.policy.knownWifiSsids).toContain('dorm-room-5g');
+    expect(stateAfter.data.members[0].positioningMethods).toEqual(['wifi', 'location']);
+    expect(parseVersionCode('v1.7.0')).toBeGreaterThan(parseVersionCode('v1.6.0'));
 
     // 9. 普通成员通过通用观察池接口也能看到自己上报的未知 Wi-Fi，且看不到其他家庭
     const memAdd = await reqJson(env, '/api/admin/members', {

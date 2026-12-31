@@ -172,6 +172,7 @@ export function MarauderMapView() {
 
     const map = new Map({
       target: mapContainerRef.current,
+      pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
       layers: [placeLayer, drawLayer, memberLayer],
       view: new View({
         center: fromLonLat([113.32, 23.10]),

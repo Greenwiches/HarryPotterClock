@@ -6,6 +6,7 @@ import { clockRoutes } from './routes/clock';
 import type { AppEnv } from './routes/middleware';
 import { setupRoutes } from './routes/setup';
 import { telemetryRoutes } from './routes/telemetry';
+import { updateRoutes } from './routes/updates';
 
 export const app = new Hono<AppEnv>();
 
@@ -37,6 +38,7 @@ app.get('/api/health', async (c) => {
 });
 
 app.route('/api', setupRoutes);
+app.route('/api/app', updateRoutes);
 app.route('/api/telemetry', telemetryRoutes);
 app.route('/api', clockRoutes);
 app.route('/api/admin', adminRoutes);

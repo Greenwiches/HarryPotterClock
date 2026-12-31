@@ -33,33 +33,27 @@ html, body, #root {
 .hp-parchment-card {
   background-color: #f3e6cb;
   background-image:
-    linear-gradient(160deg, rgba(250, 241, 222, 0.78) 0%, rgba(240, 224, 190, 0.72) 60%, rgba(226, 203, 160, 0.8) 100%),
+    linear-gradient(160deg, rgba(250, 241, 222, 0.82) 0%, rgba(232, 212, 174, 0.84) 100%),
     url("./assets/art/parchment-tex.webp");
   background-size: 100% 100%, 280px 280px;
-  border: 1px solid rgba(130, 92, 34, 0.4);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 250, 236, 0.9),
-    inset 0 0 22px rgba(130, 90, 32, 0.14),
-    0 8px 24px -12px rgba(0, 0, 0, 0.65);
+  border: 1px solid rgba(130, 92, 34, 0.42);
+  box-shadow: 0 4px 12px -6px rgba(0, 0, 0, 0.55);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
 }
 
-/* 烫金古铜胡桃木展台框 */
+/* 烫金古铜胡桃木展台框（单层轻量阴影，降低 Android WebView GPU 合成功耗） */
 .hp-brass-frame {
-  background: linear-gradient(155deg, rgba(46, 33, 24, 0.88), rgba(20, 14, 10, 0.92));
+  background: linear-gradient(155deg, rgba(46, 33, 24, 0.9), rgba(20, 14, 10, 0.94));
   border: 1px solid rgba(215, 168, 82, 0.48);
-  box-shadow:
-    inset 0 1px 0 rgba(245, 221, 160, 0.3),
-    inset 0 0 24px rgba(0, 0, 0, 0.35),
-    0 14px 34px -14px rgba(0, 0, 0, 0.78);
+  box-shadow: 0 8px 18px -10px rgba(0, 0, 0, 0.72);
 }
 
 /* 火漆蜡印主按钮 */
 .hp-wax-seal {
   background: radial-gradient(circle at 35% 28%, #c74736 0%, #9b2d22 58%, #6d1c15 100%);
   border: 1px solid rgba(239, 212, 146, 0.4);
-  box-shadow:
-    inset 0 1px 1px rgba(255, 210, 195, 0.34),
-    0 4px 12px -2px rgba(109, 28, 21, 0.68);
+  box-shadow: 0 3px 8px -2px rgba(109, 28, 21, 0.6);
   color: #fff6e6;
 }
 
@@ -72,7 +66,7 @@ html, body, #root {
   background: linear-gradient(145deg, #256451 0%, #1b4d3e 65%, #12362b 100%);
   border: 1px solid rgba(239, 212, 146, 0.4);
   color: #f8efd9;
-  box-shadow: 0 4px 12px -3px rgba(18, 54, 43, 0.68);
+  box-shadow: 0 3px 8px -3px rgba(18, 54, 43, 0.6);
 }
 
 /* 星夜活点靛蓝按钮 */
@@ -80,7 +74,7 @@ html, body, #root {
   background: linear-gradient(145deg, #2f5182 0%, #233d63 65%, #182b47 100%);
   border: 1px solid rgba(239, 212, 146, 0.4);
   color: #f8efd9;
-  box-shadow: 0 4px 12px -3px rgba(24, 43, 71, 0.68);
+  box-shadow: 0 3px 8px -3px rgba(24, 43, 71, 0.6);
 }
 
 .hp-safe-top {

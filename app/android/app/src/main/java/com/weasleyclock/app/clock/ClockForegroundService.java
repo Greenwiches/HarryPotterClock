@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.location.Location;
 import android.location.LocationListener;
@@ -56,6 +57,8 @@ public class ClockForegroundService extends Service {
     private LocationManager locationManager;
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback wifiCallback;
+    private LocationModeReceiver locationModeReceiver;
+    private boolean initialized = false;
     private volatile long lastWifiChangeTriggerMs = 0L;
 
     private final Runnable wifiChangedTask = () -> {
@@ -66,10 +69,11 @@ public class ClockForegroundService extends Service {
         WifiSnapshotHelper.WifiSnapshot wifi = WifiSnapshotHelper.readCurrentWifi(appCtx);
         if (!wifi.connected) return;
 
-        boolean isKnownAnchor = wifi.bssid != null && store.getKnownWifiBssids().contains(wifi.bssid);
+        boolean isKnownAnchor = store.isKnownWifiAnchor(wifi);
         if (isKnownAnchor) {
-            // 已绑定的 Wi-Fi 锚点：0 定位开销秒级更新状态
-            submitReport(null, "wifi_connected", true);
+            // 已绑定的 Wi-Fi 锚点：0 主动定位开销，顺手带上最新缓存坐标（双源）秒级锁定更新
+            Location cached = ClockRuntimeController.pickFreshCachedLocation(appCtx, 10 * 60_000L, 400f);
+            submitReport(cached, "wifi_connected", true);
         } else {
             // 未知新 Wi-Fi（如刚到宿舍/学校）：优先缓存定位，否则拉一次 8s 低功耗网络定位并强制上报，完成状态更新与自动发现
             Location fresh = ClockRuntimeController.pickFreshCachedLocation(appCtx, FRESH_CACHE_MAX_AGE_MS, 250f);
@@ -109,11 +113,12 @@ public class ClockForegroundService extends Service {
         ClockConfigStore store = ClockConfigStore.getInstance(appCtx);
         if (!store.getBoolean(ClockConfigStore.KEY_ENABLED, false)) return;
         long lastSentAt = store.getLong(ClockConfigStore.KEY_LAST_SENT_AT, 0L);
-        if ((System.currentTimeMillis() - lastSentAt) > 5 * 60_000L) {
+        if ((System.currentTimeMillis() - lastSentAt) > 2 * 60_000L) {
             WifiSnapshotHelper.WifiSnapshot wifi = WifiSnapshotHelper.readCurrentWifi(appCtx);
-            boolean isKnownAnchor = wifi.bssid != null && store.getKnownWifiBssids().contains(wifi.bssid);
+            boolean isKnownAnchor = store.isKnownWifiAnchor(wifi);
             if (isKnownAnchor) {
-                submitReport(null, "startup_wifi", false);
+                Location cached = ClockRuntimeController.pickFreshCachedLocation(appCtx, 10 * 60_000L, 400f);
+                submitReport(cached, "startup_wifi", false);
             } else {
                 requestSingleLowPowerNetworkLocation("startup_auto", true);
             }
@@ -148,7 +153,7 @@ public class ClockForegroundService extends Service {
             }
 
             WifiSnapshotHelper.WifiSnapshot wifi = WifiSnapshotHelper.readCurrentWifi(appCtx);
-            boolean isKnownAnchor = wifi.bssid != null && store.getKnownWifiBssids().contains(wifi.bssid);
+            boolean isKnownAnchor = store.isKnownWifiAnchor(wifi);
             String profile = ClockRuntimeController.normalizePowerProfile(
                     store.getString(ClockConfigStore.KEY_POWER_PROFILE, "balanced")
             );
@@ -158,7 +163,8 @@ public class ClockForegroundService extends Service {
                     && ClockRuntimeController.isQuietNightWindow()));
 
             if (isKnownAnchor) {
-                submitReport(null, "wifi_heartbeat", false);
+                Location cached = ClockRuntimeController.pickFreshCachedLocation(appCtx, 10 * 60_000L, 400f);
+                submitReport(cached, "wifi_heartbeat", false);
             } else if (suppressActive) {
                 Location cached = ClockRuntimeController.pickFreshCachedLocation(appCtx, 15 * 60_000L, 400f);
                 store.incrementSavedWakeups();
@@ -220,13 +226,19 @@ public class ClockForegroundService extends Service {
         }
 
         ClockConfigStore.getInstance(this).putString(ClockConfigStore.KEY_ACTIVE_RUNTIME_MODE, "mode_a");
+        if (initialized) {
+            // 幂等保护：避免每次配置同步重复卸载重装监听器浪费电量
+            return START_STICKY;
+        }
+        initialized = true;
         ClockRuntimeController.unregisterPassivePendingIntent(this);
         attachPassiveListener();
         attachWifiCallback();
+        attachLocationModeReceiver();
 
-        // 首次启动 6 秒内若距上次上报 >5 分钟，立刻自动静默同步一次
+        // 首次启动 3 秒内若距上次上报 >2 分钟，立刻自动静默同步一次
         handler.removeCallbacks(initialSilentSyncTask);
-        handler.postDelayed(initialSilentSyncTask, 6_000L);
+        handler.postDelayed(initialSilentSyncTask, 3_000L);
 
         handler.removeCallbacks(heartbeatTask);
         int firstDelayMin = ClockRuntimeController.computeEffectiveHeartbeatMinutes(
@@ -236,14 +248,34 @@ public class ClockForegroundService extends Service {
         return START_STICKY;
     }
 
+    private void attachLocationModeReceiver() {
+        if (locationModeReceiver != null) return;
+        try {
+            locationModeReceiver = new LocationModeReceiver();
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(LocationManager.MODE_CHANGED_ACTION);
+            filter.addAction(LocationManager.PROVIDERS_CHANGED_ACTION);
+            androidx.core.content.ContextCompat.registerReceiver(
+                    this,
+                    locationModeReceiver,
+                    filter,
+                    androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            );
+        } catch (Exception ignored) {
+            locationModeReceiver = null;
+        }
+    }
+
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        // 用户划掉 App 卡片后，确保被动监听与兜底闹钟继续守护
+        // 用户划掉 App 卡片后，确保持久化 JobScheduler、被动监听与兜底闹钟继续守护
         Context appCtx = getApplicationContext();
         ClockConfigStore store = ClockConfigStore.getInstance(appCtx);
         if (store.getBoolean(ClockConfigStore.KEY_ENABLED, false)) {
+            int hb = ClockRuntimeController.computeEffectiveHeartbeatMinutes(appCtx, store, false);
+            ClockRuntimeController.schedulePeriodicSyncJob(appCtx, Math.max(15, hb));
             ClockRuntimeController.registerPassivePendingIntent(appCtx);
-            ClockRuntimeController.scheduleNextHeartbeatAlarm(appCtx, 20);
+            ClockRuntimeController.scheduleNextHeartbeatAlarm(appCtx, Math.max(20, hb));
         }
         super.onTaskRemoved(rootIntent);
     }
@@ -436,10 +468,19 @@ public class ClockForegroundService extends Service {
             }
             wifiCallback = null;
         }
-        // 非用户解绑停用而被系统回收时，自动切回外部被动监听 + 15 分钟兜底闹钟续保
+        if (locationModeReceiver != null) {
+            try {
+                unregisterReceiver(locationModeReceiver);
+            } catch (Exception ignored) {
+            }
+            locationModeReceiver = null;
+        }
+        initialized = false;
+        // 非用户解绑停用而被系统回收时，自动切回持久化 JobScheduler + 外部被动监听 + 15 分钟兜底闹钟续保
         Context appCtx = getApplicationContext();
         ClockConfigStore store = ClockConfigStore.getInstance(appCtx);
         if (store.getBoolean(ClockConfigStore.KEY_ENABLED, false)) {
+            ClockRuntimeController.schedulePeriodicSyncJob(appCtx, 15);
             ClockRuntimeController.registerPassivePendingIntent(appCtx);
             ClockRuntimeController.scheduleNextHeartbeatAlarm(appCtx, 15);
         }

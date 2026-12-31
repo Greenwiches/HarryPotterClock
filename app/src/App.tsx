@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   BatteryCharging,
   Clock,
+  Download,
   Eye,
   EyeOff,
   Loader2,
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   ScrollText,
   Sparkles,
+  Wifi,
 } from 'lucide-react';
 import studyBgMobileJpg from './assets/art/study-bg-mobile.jpg';
 import studyBgMobileWebp from './assets/art/study-bg-mobile.webp';
@@ -61,6 +63,12 @@ export function App() {
   const triggerReportNow = useClockStore((s) => s.triggerReportNow);
   const toggleSharePaused = useClockStore((s) => s.toggleSharePaused);
   const switchAccount = useClockStore((s) => s.switchAccount);
+  const updateInfo = useClockStore((s) => s.updateInfo);
+  const updateDownloading = useClockStore((s) => s.updateDownloading);
+  const updateProgress = useClockStore((s) => s.updateProgress);
+  const checkAppUpdate = useClockStore((s) => s.checkAppUpdate);
+  const startAppUpdate = useClockStore((s) => s.startAppUpdate);
+  const dismissAppUpdate = useClockStore((s) => s.dismissAppUpdate);
 
   const [authMode, setAuthMode] = useState<'invite' | 'admin' | 'register' | 'bootstrap'>(
     savedLogin.authMode === 'bootstrap' ? 'register' : savedLogin.authMode
@@ -84,17 +92,18 @@ export function App() {
     setRememberCreds(savedLogin.remember);
   }, [savedLogin.serverUrl, savedLogin.familyCode, savedLogin.secretOrCode, savedLogin.remember]);
 
-  // 启动自动拉取 + 前台 120 秒低频刷新，切后台立即停表保电
+  // 启动自动拉取 + 前台 180 秒低频轻量轮询（仅拉 /api/clock/state），切后台立即停表保电
   useEffect(() => {
     if (!config || demoMode) return;
-    void refreshState(true);
+    void refreshState(true, 'all');
+    void checkAppUpdate(false);
 
     let timer: number | null = null;
     const startTimer = () => {
       if (timer !== null) return;
       timer = window.setInterval(() => {
-        if (!document.hidden) void refreshState(true);
-      }, 120_000);
+        if (!document.hidden) void refreshState(true, 'clock');
+      }, 180_000);
     };
     const stopTimer = () => {
       if (timer !== null) {
@@ -105,7 +114,8 @@ export function App() {
     const onVisibility = () => {
       if (document.hidden) stopTimer();
       else {
-        void refreshState(true);
+        void refreshState(true, 'clock');
+        void checkAppUpdate(false);
         startTimer();
       }
     };
@@ -115,7 +125,14 @@ export function App() {
       stopTimer();
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [config, demoMode, refreshState]);
+  }, [config, demoMode, refreshState, checkAppUpdate]);
+
+  // 切到活点图 / 密信页时才按需拉取围栏或管理数据，减少首页常驻耗电
+  useEffect(() => {
+    if (!config || demoMode) return;
+    if (activeTab === 'map') void refreshState(true, 'places');
+    else if (activeTab === 'admin') void refreshState(true, 'admin');
+  }, [activeTab, config, demoMode, refreshState]);
 
   const isEntered = Boolean(config?.deviceToken) || demoMode;
 
@@ -424,6 +441,42 @@ export function App() {
             </div>
           </div>
 
+          {/* 发现 GitHub 新版本时的自动推送提示条 */}
+          {updateInfo && (
+            <div className="hp-parchment-card rounded-2xl p-3 flex items-center justify-between gap-2 hp-sans">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[#1b4d3e] flex items-center gap-1">
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  发现新版本 {updateInfo.tagName}
+                </div>
+                <div className="text-[10px] text-[#6d5741] truncate">
+                  {updateDownloading
+                    ? `正在下载更新… ${updateProgress}%`
+                    : '点击即可覆盖安装，保留全部数据与登录态'}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={updateDownloading}
+                  onClick={() => void startAppUpdate()}
+                  className="hp-wax-seal px-3 py-1 rounded-full text-[10.5px] font-bold disabled:opacity-60"
+                >
+                  {updateDownloading ? `${updateProgress}%` : '立即更新'}
+                </button>
+                {!updateDownloading && (
+                  <button
+                    type="button"
+                    onClick={dismissAppUpdate}
+                    className="text-[10px] text-[#6d5741] px-1"
+                  >
+                    稍后
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* 深胡桃木烫金展台托起电影级韦斯莱魔法时钟 */}
           <div className="hp-brass-frame rounded-[32px] p-4 flex flex-col items-center relative">
             {/* 四角黄铜折角饰件 */}
@@ -461,6 +514,20 @@ export function App() {
                       依据：{selectedMember.reason ?? '自动'}
                       {selectedMember.accuracyM != null ? ` · ±${Math.round(selectedMember.accuracyM)}m` : ''}
                       {selectedMember.wifiSsid ? ` · ${selectedMember.wifiSsid}` : ''}
+                    </div>
+                  )}
+                  {selectedMember.positioningMethods && selectedMember.positioningMethods.length > 0 && (
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      {selectedMember.positioningMethods.includes('wifi') && (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[#1b4d3e]/80 text-[#e9f7f2] border border-[#efd492]/35 text-[9px] font-bold">
+                          <Wifi className="w-2.5 h-2.5" /> Wi-Fi 锁定
+                        </span>
+                      )}
+                      {selectedMember.positioningMethods.includes('location') && (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[#233d63]/85 text-[#e8f0fc] border border-[#efd492]/35 text-[9px] font-bold">
+                          <MapPin className="w-2.5 h-2.5" /> 位置定位
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>
@@ -538,6 +605,20 @@ export function App() {
                       {m.batteryLevel != null ? ` · ${m.batteryLevel}%` : ''}
                       {m.wifiSsid ? ` · ${m.wifiSsid}` : ''}
                     </div>
+                    {m.positioningMethods && m.positioningMethods.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {m.positioningMethods.includes('wifi') && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[#1b4d3e]/12 text-[#1b4d3e] text-[9px] font-bold">
+                            <Wifi className="w-2.5 h-2.5" /> Wi-Fi
+                          </span>
+                        )}
+                        {m.positioningMethods.includes('location') && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[#233d63]/12 text-[#233d63] text-[9px] font-bold">
+                            <MapPin className="w-2.5 h-2.5" /> 位置
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
                 {m.canSeeMap && typeof m.lonWgs84 === 'number' && typeof m.latWgs84 === 'number' && (
@@ -586,7 +667,7 @@ export function App() {
 
       {toast && (
         <div
-          className={`fixed bottom-[92px] left-1/2 -translate-x-1/2 z-50 pointer-events-none px-4 py-2 rounded-full text-xs font-bold text-[#fff6e6] shadow-xl backdrop-blur-sm border border-[#efd492]/25 hp-sans max-w-[90vw] truncate ${
+          className={`fixed bottom-[92px] left-1/2 -translate-x-1/2 z-50 pointer-events-none px-4 py-2 rounded-full text-xs font-bold text-[#fff6e6] shadow-lg border border-[#efd492]/25 hp-sans max-w-[90vw] truncate ${
             toast.tone === 'err'
               ? 'bg-[#8f2920]/95'
               : toast.tone === 'info'

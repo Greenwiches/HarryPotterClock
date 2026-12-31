@@ -3,6 +3,9 @@ package com.weasleyclock.app.clock;
 import android.Manifest;
 import android.app.AlarmManager;
 import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -11,12 +14,17 @@ import android.location.Location;
 import android.location.LocationManager;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.os.CancellationSignal;
 import android.os.PowerManager;
 import android.os.SystemClock;
 
 import androidx.core.content.ContextCompat;
 
 import java.util.Calendar;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 纯原生统一调度器（零 WorkManager 依赖！）：
@@ -28,10 +36,12 @@ public final class ClockRuntimeController {
 
     private static final int PASSIVE_PI_REQUEST_CODE = 8841;
     private static final int ALARM_PI_REQUEST_CODE = 8842;
+    private static final int SYNC_JOB_ID = 8843;
 
     public static final long PASSIVE_MIN_TIME_MS = 180_000L; // 3 分钟节流
     public static final float PASSIVE_MIN_DIST_M = 120f;     // 120 米位移节流
     private static final long ALARM_WINDOW_MS = 12 * 60_000L; // 允许系统在 12 分钟窗内合并 Doze 唤醒
+    private static final ExecutorService INSTANT_LOC_EXECUTOR = Executors.newSingleThreadExecutor();
 
     private ClockRuntimeController() {}
 
@@ -45,6 +55,144 @@ public final class ClockRuntimeController {
 
     public static boolean hasAnyLocationPermission(Context context) {
         return hasForegroundLocationPermission(context);
+    }
+
+    public static boolean isLocationServiceEnabled(Context context) {
+        try {
+            LocationManager lm = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                return lm.isLocationEnabled();
+            }
+            return lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+                    || lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isJobScheduled(Context context) {
+        try {
+            JobScheduler js = (JobScheduler) context.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (js == null) return false;
+            for (JobInfo info : js.getAllPendingJobs()) {
+                if (info.getId() == SYNC_JOB_ID) return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * 持久化系统级周期同步任务（重启、划卡关掉 App 后仍由系统内核按窗口唤醒 :clock 进程一瞬间）。
+     */
+    public static void schedulePeriodicSyncJob(Context context, int intervalMinutes) {
+        try {
+            JobScheduler js = (JobScheduler) context.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (js == null) return;
+            long periodMs = Math.max(15L, Math.min(120L, intervalMinutes)) * 60_000L;
+            ComponentName cn = new ComponentName(context, ClockSyncJobService.class);
+            JobInfo.Builder b = new JobInfo.Builder(SYNC_JOB_ID, cn)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPersisted(true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                long flexMs = Math.min(periodMs / 2L, 10 * 60_000L);
+                b.setPeriodic(periodMs, Math.max(5 * 60_000L, flexMs));
+            } else {
+                b.setPeriodic(periodMs);
+            }
+            js.schedule(b.build());
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void cancelPeriodicSyncJob(Context context) {
+        try {
+            JobScheduler js = (JobScheduler) context.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (js != null) js.cancel(SYNC_JOB_ID);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * 统一「瞬间刷新」入口（打开 App / 开启定位开关 / 关 App 后 JobScheduler 唤醒）：
+     * 1. 短探测真实 Wi-Fi（1.5s，零耗电）；
+     * 2. 命中已知 Wi-Fi 锚点 → 零定位开销，顺手带上最新系统缓存坐标（双源）上报；
+     * 3. 未命中且系统定位已开 → 有 60s 内 ≤120m 缓存直接用，否则拉一次 6s 超时单次 NETWORK_PROVIDER；
+     * 全程绝不唤醒 GPS，做完即释放。
+     */
+    @SuppressWarnings("MissingPermission")
+    public static ClockHttpReporter.ReportResult performInstantRefresh(
+            Context context,
+            String reason,
+            boolean allowActiveNetworkLoc,
+            boolean force
+    ) {
+        Context appCtx = context.getApplicationContext();
+        ClockConfigStore store = ClockConfigStore.getInstance(appCtx);
+        if (!store.getBoolean(ClockConfigStore.KEY_ENABLED, false)) {
+            return new ClockHttpReporter.ReportResult(false, true, "时钟后台守护未启用");
+        }
+
+        boolean locEnabled = isLocationServiceEnabled(appCtx);
+        store.putBoolean(ClockConfigStore.KEY_LAST_LOC_ENABLED, locEnabled);
+
+        // Step 1: 短探测真实 Wi-Fi（解决跨进程缓存延迟与 Android 12+ 脱敏）
+        WifiSnapshotHelper.WifiSnapshot wifi = WifiSnapshotHelper.readCurrentWifi(appCtx);
+        if (wifi.connected && wifi.bssid == null && wifi.ssid == null && hasAnyLocationPermission(appCtx)) {
+            wifi = WifiSnapshotHelper.probeCurrentWifiBlocking(appCtx, 1_500L);
+        }
+        boolean isKnownAnchor = store.isKnownWifiAnchor(wifi);
+
+        // Step 2: 决定坐标获取策略（优先零耗电复用缓存；已知 Wi-Fi 绝不主动唤醒定位硬件）
+        Location bestLoc = null;
+        if (hasAnyLocationPermission(appCtx)) {
+            if (isKnownAnchor) {
+                bestLoc = pickFreshCachedLocation(appCtx, 10 * 60_000L, 400f);
+            } else if (locEnabled) {
+                bestLoc = pickFreshCachedLocation(appCtx, 60_000L, 120f);
+                if (bestLoc == null && allowActiveNetworkLoc) {
+                    bestLoc = fetchSingleNetworkLocationBlocking(appCtx, 6_000L);
+                }
+                if (bestLoc == null) {
+                    bestLoc = pickFreshCachedLocation(appCtx, 15 * 60_000L, 600f);
+                }
+            } else {
+                bestLoc = pickFreshCachedLocation(appCtx, 15 * 60_000L, 600f);
+            }
+        }
+
+        return ClockHttpReporter.reportSample(appCtx, bestLoc, reason, force);
+    }
+
+    @SuppressWarnings({"MissingPermission", "deprecation"})
+    private static Location fetchSingleNetworkLocationBlocking(Context context, long timeoutMs) {
+        try {
+            LocationManager lm = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null || !lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                return null;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                final CancellationSignal cs = new CancellationSignal();
+                final CountDownLatch latch = new CountDownLatch(1);
+                final Location[] holder = new Location[1];
+                lm.getCurrentLocation(
+                        LocationManager.NETWORK_PROVIDER,
+                        cs,
+                        INSTANT_LOC_EXECUTOR,
+                        got -> {
+                            holder[0] = got;
+                            latch.countDown();
+                        }
+                );
+                latch.await(Math.max(1_000L, Math.min(timeoutMs, 8_000L)), TimeUnit.MILLISECONDS);
+                cs.cancel();
+                return holder[0];
+            }
+            return lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     public static boolean isPowerSaveMode(Context context) {
@@ -164,8 +312,11 @@ public final class ClockRuntimeController {
         }
 
         WifiSnapshotHelper.WifiSnapshot wifi = WifiSnapshotHelper.readCurrentWifi(appCtx);
-        boolean isKnownAnchor = wifi.bssid != null && store.getKnownWifiBssids().contains(wifi.bssid);
+        boolean isKnownAnchor = store.isKnownWifiAnchor(wifi);
         int effectiveHb = computeEffectiveHeartbeatMinutes(appCtx, store, isKnownAnchor);
+
+        // 无论 Mode A 还是 Mode B，均挂载系统级持久化 JobScheduler，保障划卡关 App 后仍可瞬间唤醒更新
+        schedulePeriodicSyncJob(appCtx, Math.max(15, effectiveHb));
 
         String mode = store.getString(ClockConfigStore.KEY_TRACKING_MODE, "mode_a");
         if ("mode_a".equals(mode) && allowForegroundStart && hasAnyLocationPermission(appCtx)) {
@@ -203,6 +354,7 @@ public final class ClockRuntimeController {
         stopForegroundService(appCtx);
         unregisterPassivePendingIntent(appCtx);
         cancelHeartbeatAlarm(appCtx);
+        cancelPeriodicSyncJob(appCtx);
         ClockConfigStore.getInstance(appCtx).putString(ClockConfigStore.KEY_ACTIVE_RUNTIME_MODE, "stopped");
     }
 

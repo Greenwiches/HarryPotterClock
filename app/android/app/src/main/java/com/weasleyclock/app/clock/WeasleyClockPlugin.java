@@ -42,14 +42,18 @@ public class WeasleyClockPlugin extends Plugin {
         int minDisplacementM = call.getInt("minDisplacementM", 150);
         boolean enabled = call.getBoolean("enabled", true);
         JSArray knownBssids = call.getArray("knownWifiBssids");
+        JSArray knownSsids = call.getArray("knownWifiSsids");
 
-        store.putString(ClockConfigStore.KEY_SERVER_URL, serverUrl);
-        store.putString(ClockConfigStore.KEY_DEVICE_TOKEN, deviceToken);
-        store.putString(ClockConfigStore.KEY_TRACKING_MODE, "mode_b".equals(trackingMode) ? "mode_b" : "mode_a");
-        store.putInt(ClockConfigStore.KEY_HEARTBEAT_MINUTES, Math.max(5, heartbeatMinutes));
-        store.putInt(ClockConfigStore.KEY_MIN_DISPLACEMENT_M, Math.max(30, minDisplacementM));
-        store.putBoolean(ClockConfigStore.KEY_ENABLED, enabled && !serverUrl.isEmpty() && !deviceToken.isEmpty());
-        if (knownBssids != null) store.setKnownWifiBssids(knownBssids);
+        store.applyConfigBatch(
+                serverUrl,
+                deviceToken,
+                trackingMode,
+                heartbeatMinutes,
+                minDisplacementM,
+                enabled && !serverUrl.isEmpty() && !deviceToken.isEmpty(),
+                knownBssids,
+                knownSsids
+        );
 
         ClockRuntimeController.startOrApplyMode(ctx, true);
         call.resolve(buildStatusObject(ctx));
@@ -279,6 +283,55 @@ public class WeasleyClockPlugin extends Plugin {
         }
     }
 
+    @PluginMethod
+    public void getAppVersion(PluginCall call) {
+        Context ctx = getContext().getApplicationContext();
+        JSObject out = new JSObject();
+        try {
+            android.content.pm.PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            out.put("versionName", pi.versionName != null ? pi.versionName : "0.0.0");
+            long vc = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? pi.getLongVersionCode()
+                    : pi.versionCode;
+            out.put("versionCode", vc);
+        } catch (Exception e) {
+            out.put("versionName", "0.0.0");
+            out.put("versionCode", 0);
+        }
+        out.put("canRequestPackageInstalls", AppUpdater.canRequestPackageInstalls(ctx));
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void downloadAndInstallUpdate(PluginCall call) {
+        Context ctx = getContext().getApplicationContext();
+        String primaryUrl = call.getString("downloadUrl", "").trim();
+        String fallbackUrl = call.getString("fallbackUrl", "").trim();
+        if (primaryUrl.isEmpty() && fallbackUrl.isEmpty()) {
+            call.reject("缺少更新包下载地址");
+            return;
+        }
+        executor.execute(() -> {
+            AppUpdater.UpdateResult res = AppUpdater.downloadAndInstall(
+                    ctx,
+                    primaryUrl,
+                    fallbackUrl,
+                    (percent, downloaded, total) -> {
+                        JSObject ev = new JSObject();
+                        ev.put("percent", percent);
+                        ev.put("downloaded", downloaded);
+                        ev.put("total", total);
+                        notifyListeners("updateProgress", ev);
+                    }
+            );
+            JSObject out = new JSObject();
+            out.put("ok", res.ok);
+            out.put("needsInstallPermission", res.needsInstallPermission);
+            out.put("message", res.message);
+            call.resolve(out);
+        });
+    }
+
     private JSObject buildStatusObject(Context ctx) {
         ClockConfigStore store = ClockConfigStore.getInstance(ctx);
         WifiSnapshotHelper.WifiSnapshot wifi = WifiSnapshotHelper.readCurrentWifi(ctx);
@@ -294,11 +347,15 @@ public class WeasleyClockPlugin extends Plugin {
         PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
         boolean ignoringBattery = pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
 
-        boolean isKnownAnchor = wifi.bssid != null && store.getKnownWifiBssids().contains(wifi.bssid);
+        boolean isKnownAnchor = store.isKnownWifiAnchor(wifi);
         String powerProfile = ClockRuntimeController.normalizePowerProfile(
                 store.getString(ClockConfigStore.KEY_POWER_PROFILE, "balanced")
         );
         int effectiveHeartbeat = ClockRuntimeController.computeEffectiveHeartbeatMinutes(ctx, store, isKnownAnchor);
+        long wakeupCount = store.getLong(ClockConfigStore.KEY_WAKEUP_COUNT, 0L);
+        long wifiFastHitCount = store.getLong(ClockConfigStore.KEY_WIFI_FAST_HIT_COUNT, 0L);
+        long totalWakeupMs = store.getLong(ClockConfigStore.KEY_TOTAL_WAKEUP_MS, 0L);
+        long avgWakeupMs = wakeupCount > 0 ? Math.round((double) totalWakeupMs / wakeupCount) : 0L;
 
         JSObject out = new JSObject();
         out.put("enabled", store.getBoolean(ClockConfigStore.KEY_ENABLED, false));
@@ -307,6 +364,11 @@ public class WeasleyClockPlugin extends Plugin {
         out.put("powerProfile", powerProfile);
         out.put("effectiveHeartbeatMinutes", effectiveHeartbeat);
         out.put("savedWakeupsCount", store.getLong(ClockConfigStore.KEY_SAVED_WAKEUPS, 0L));
+        out.put("wakeupCount", wakeupCount);
+        out.put("wifiFastHitCount", wifiFastHitCount);
+        out.put("avgWakeupMs", avgWakeupMs);
+        out.put("locationServiceEnabled", ClockRuntimeController.isLocationServiceEnabled(ctx));
+        out.put("jobScheduled", ClockRuntimeController.isJobScheduled(ctx));
         out.put("isPowerSaveMode", ClockRuntimeController.isPowerSaveOrLowBattery(ctx));
         out.put("heartbeatMinutes", store.getInt(ClockConfigStore.KEY_HEARTBEAT_MINUTES, 25));
         out.put("minDisplacementM", store.getInt(ClockConfigStore.KEY_MIN_DISPLACEMENT_M, 150));
@@ -314,7 +376,7 @@ public class WeasleyClockPlugin extends Plugin {
         out.put("lastSignalSource", store.getString(ClockConfigStore.KEY_LAST_SIGNAL_SOURCE, ""));
         out.put("lastError", store.getString(ClockConfigStore.KEY_LAST_ERROR, ""));
         out.put("pendingCount", store.countPendingReports());
-        out.put("knownWifiCount", store.getKnownWifiBssids().size());
+        out.put("knownWifiCount", store.getKnownWifiBssids().size() + store.getKnownWifiSsids().size());
         out.put("currentWifiConnected", wifi.connected);
         out.put("currentWifiSsid", wifi.ssid != null ? wifi.ssid : "");
         out.put("currentWifiBssid", wifi.bssid != null ? wifi.bssid : "");
