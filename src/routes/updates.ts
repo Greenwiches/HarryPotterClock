@@ -4,7 +4,7 @@ import type { AppEnv } from './middleware';
 export const updateRoutes = new Hono<AppEnv>();
 
 const DEFAULT_GITHUB_REPO = 'Greenwiches/HarryPotterClock';
-const CACHE_TTL_MS = 10 * 60_000;
+const CACHE_TTL_MS = 5 * 60_000;
 
 interface CachedRelease {
   repo: string;
@@ -40,14 +40,66 @@ function resolveRepo(raw?: string): string {
   return DEFAULT_GITHUB_REPO;
 }
 
-async function fetchLatestRelease(repo: string, forceRefresh = false): Promise<CachedRelease> {
-  const now = Date.now();
-  if (!forceRefresh && releaseCache && releaseCache.repo === repo && now - releaseCache.fetchedAt < CACHE_TTL_MS) {
-    return releaseCache;
-  }
-
+/** 零限流主路：解析 GitHub Web /releases/latest 302 Location（不消耗 REST API 配额） */
+async function fetchViaWebRedirect(repo: string): Promise<CachedRelease> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch(`https://github.com/${repo}/releases/latest`, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'WeasleyClock-Updater/1.7',
+      },
+    });
+    const loc = res.headers.get('location') ?? '';
+    const m = loc.match(/\/releases\/tag\/([^/?#]+)/i);
+    if (!m?.[1]) {
+      throw new Error(`未从 GitHub 重定向解析到版本号（HTTP ${res.status}）`);
+    }
+    const tagName = decodeURIComponent(m[1]).trim();
+    const versionName = tagName.replace(/^v/i, '') || '0.0.0';
+    const apkName = `WeasleyClock-${tagName}-android.apk`;
+    const githubDownloadUrl = `https://github.com/${repo}/releases/download/${encodeURIComponent(tagName)}/${encodeURIComponent(apkName)}`;
+
+    let apkSize = 0;
+    try {
+      const headRes = await fetch(githubDownloadUrl, {
+        method: 'HEAD',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: { 'User-Agent': 'WeasleyClock-Updater/1.7' },
+      });
+      if (headRes.ok) {
+        apkSize = Number(headRes.headers.get('content-length') ?? 0);
+      }
+    } catch {
+      // 忽略 HEAD 探测失败，不影响主下载链路
+    }
+
+    return {
+      repo,
+      fetchedAt: Date.now(),
+      tagName,
+      versionName,
+      versionCode: parseVersionCode(versionName),
+      releaseNotes: `最新版本 ${tagName}（支持同签名覆盖升级，保留全部数据与登录态）`,
+      publishedAt: null,
+      apkName,
+      apkSize,
+      sha256: null,
+      githubDownloadUrl,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 备路：GitHub REST API（提供完整 Release Notes 与 SHA-256，可能受共享 IP 匿名限流） */
+async function fetchViaRestApi(repo: string): Promise<CachedRelease> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
       signal: controller.signal,
@@ -61,7 +113,6 @@ async function fetchLatestRelease(repo: string, forceRefresh = false): Promise<C
     }
     const json = (await res.json()) as {
       tag_name?: string;
-      name?: string;
       body?: string;
       published_at?: string;
       assets?: Array<{
@@ -77,9 +128,9 @@ async function fetchLatestRelease(repo: string, forceRefresh = false): Promise<C
     const rawDigest = apkAsset?.digest ?? null;
     const sha256 = rawDigest && rawDigest.startsWith('sha256:') ? rawDigest.slice(7) : null;
 
-    const cached: CachedRelease = {
+    return {
       repo,
-      fetchedAt: now,
+      fetchedAt: Date.now(),
       tagName,
       versionName,
       versionCode: parseVersionCode(versionName),
@@ -90,11 +141,26 @@ async function fetchLatestRelease(repo: string, forceRefresh = false): Promise<C
       sha256,
       githubDownloadUrl: apkAsset?.browser_download_url ?? null,
     };
-    releaseCache = cached;
-    return cached;
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchLatestRelease(repo: string, forceRefresh = false): Promise<CachedRelease> {
+  const now = Date.now();
+  if (!forceRefresh && releaseCache && releaseCache.repo === repo && now - releaseCache.fetchedAt < CACHE_TTL_MS) {
+    return releaseCache;
+  }
+
+  let cached: CachedRelease;
+  try {
+    cached = await fetchViaRestApi(repo);
+  } catch {
+    // Cloudflare 共享 IP 触发 GitHub REST API 403 匿名限流时，自动切换零限流 302 重定向解析
+    cached = await fetchViaWebRedirect(repo);
+  }
+  releaseCache = cached;
+  return cached;
 }
 
 /** 查询 GitHub 最新正式 Release 信息（供 App 静默检查推送更新） */
@@ -103,6 +169,7 @@ updateRoutes.get('/latest-release', async (c) => {
   const force = c.req.query('refresh') === '1';
   try {
     const info = await fetchLatestRelease(repo, force);
+    c.header('Cache-Control', 'public, max-age=300');
     return c.json({
       ok: true,
       repo: info.repo,
